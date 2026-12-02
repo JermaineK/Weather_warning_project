@@ -1,5 +1,5 @@
 {
- "version": "advection + breach 1.0.0 (beta 0.4.0)",
+ "version": "advection + breach 1.0.0 (beta 0.4.1)",
  "source": {
   "advect": "ADVECT_RESULT.md / advect_frozen.json",
   "breach": "RG_BREACH_RESULT.md / rg_frozen.json",
@@ -7,7 +7,8 @@
   "tests": [
    "JOINT_CONFIRM_RESULT.md",
    "JOINT_PORT_RESULT.md",
-   "BREACH_GEFS_CONFIRM_RESULT.md"
+   "BREACH_GEFS_CONFIRM_RESULT.md",
+   "ENSEMBLE_ADVECT_RESULT.md"
   ],
   "sha256": {
    "advect_frozen.json": "455f2c13bc223ee010cbb13e82a5087858f39ec988025ed137cefb0f1444af6e",
@@ -17,7 +18,7 @@
    "ladder_stream.py": "314d094b8a4c1f363ed360c8ca2f9ac468d17de1f142b164f673f02ddea936e2"
   }
  },
- "applies_to": "lead 0 only (GEFS control analysis, full formula)",
+ "applies_to": "lead 0: FULL + JAR (advection + breach), GEFS control; +1/+2 d: FULL + JA (advection) per member, 5-member mean; +3 d: F12 + JA per member, 10-member mean (ENSEMBLE_ADVECT_RESULT.md)",
  "advect_mu": 2.393559593451768,
  "advect_sd": 1.9587294399509836,
  "radii": [
@@ -709,5 +710,11 @@
   0.18171722311258243,
   0.0293006493582142
  ],
- "design": "[1, S, zA, zA*S, zR, zR*S] added to the FULL linear predictor; S = FULL chance < 1%"
+ "design": "[1, S, zA, zA*S, zR, zR*S] added to the FULL linear predictor; S = FULL chance < 1%",
+ "coef_JA": [
+  -0.42407705999245304,
+  0.07513877820824424,
+  0.2538455153873275,
+  0.12680263619954343
+ ]
 }
