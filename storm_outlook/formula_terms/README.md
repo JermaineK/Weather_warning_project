@@ -16,3 +16,5 @@ SHA-256:
 - `gpi10_stream.py` ffa32606aab5ede08cb44d9eba76b4fdb6dbef02d70ee8880db5cbb87747fa5f
 
 Licence: PolyForm Noncommercial 1.0.0 (see ../LICENSE.md).
+- `steer_stream.py` 7ff321714e649c8dc5a91ec5c2d5ab3e55fcb272444521a9fa836b5003fe5858 (advection, from 0.4.0)
+- `ladder_stream.py` 314d094b8a4c1f363ed360c8ca2f9ac468d17de1f142b164f673f02ddea936e2 (coarse-graining breach, from 0.4.0)

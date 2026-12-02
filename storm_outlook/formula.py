@@ -2,7 +2,9 @@
 
 The storm-formation formula tested in LEAD_TIME_RESULT.md and ENSEMBLE_RESULT.md, run on today's GEFS:
   - now: full formula (moisture, spin, shear, warm water, humidity, wave/trough factors, two shape steps,
-    small-scale spin in the blind spot), GEFS control run;
+    small-scale spin in the blind spot), GEFS control run, plus the advection term (strongest
+    disturbance 1-3 days upstream along the steering wind) and the coarse-graining breach (spin organisation
+    growing with scale), JOINT_PORT_RESULT.md / BREACH_GEFS_CONFIRM_RESULT.md;
   - +1, +2 days: full formula, averaged over 5 GEFS members (control + 4 perturbed);
   - +3 days: steps-only formula (no small-scale spin), averaged over 10 GEFS members (control + 9 perturbed).
 Each value is the chance that a storm (>= 34 kt) forms within 556 km of the point in the 72 h after the map's valid time.
@@ -21,11 +23,12 @@ import pandas as pd
 from scipy.special import expit
 
 HERE = os.path.dirname(os.path.abspath(__file__)); TD = os.path.join(HERE, "formula_terms")
-FZ = json.load(open(os.path.join(HERE, "model", "formula_frozen.json"))); FZ["version"] = "formula 1.0.0 (beta 0.3.2)"
+FZ = json.load(open(os.path.join(HERE, "model", "formula_frozen.json"))); FZ["version"] = "formula 1.0.0 + advection/breach 1.0.0 at lead 0 (beta 0.4.0)"
 PLAT = np.r_[-np.arange(35, 2.4, -2.5), np.arange(2.5, 35.1, 2.5)]; PLON = np.arange(0, 360, 2.5); NLON = 144
 PL = np.repeat(PLAT, NLON); PO = np.tile(PLON, len(PLAT))
 MEMBERS = ("gec00",) + tuple(f"gep{k:02d}" for k in range(1, 10))   # 10 members (ENSEMBLE_SIZE_RESULT.md)
 MEMBERS5 = MEMBERS[:5]   # 5 members at +1/+2 d (ENSEMBLE_SHORT_LEAD_RESULT.md)
+FX = json.load(open(os.path.join(HERE, "model", "advect_breach_frozen.json")))   # advection + breach, lead 0 only (JOINT_PORT, BREACH_GEFS_CONFIRM)
 LEADS = {0: (("gec00",), "FULL"), 24: (MEMBERS5, "FULL"), 48: (MEMBERS5, "FULL"), 72: (MEMBERS, "F12")}
 BANDS = ((0.20, 4, "very high"), (0.05, 3, "high"), (0.01, 2, "raised"))   # chance of a storm within 556 km in 72 h; below 1% = low
 
@@ -66,6 +69,47 @@ def compute_terms(valid, lead, mem, cache):
         E["CURW"]["U"] = g["up"](M[("UGRD", "850 mb")])[None]; E["CURW"]["V"] = g["up"](M[("VGRD", "850 mb")])[None]
         E["NS"]["size"]["OUT"] = dirs["size"]; E["NS"]["size"]["one"](valid)
     return paths
+
+
+_XNS = {}
+def compute_extra(valid, lead, mem, cache):
+    """Steering (advection) and coarse-graining ladder (breach) terms -> {kind: npz path}. Same calls as jport_terms.py (GEFS branch)."""
+    valid = pd.Timestamp(valid); cache = os.path.abspath(cache); dirs = {k: os.path.join(cache, f"f{lead:03d}_{mem}", k) for k in ("steer", "ladder")}
+    paths = {k: os.path.join(d, f"{valid:%Y-%m-%d}.npz") for k, d in dirs.items()}
+    if all(os.path.exists(p) for p in paths.values()): return paths
+    for d in dirs.values(): os.makedirs(d, exist_ok=True)
+    E = _env(os.path.join(cache, f"f{lead:03d}_{mem}", "gpi")); g = E["g"]
+    with _in(TD):
+        if not _XNS:
+            for fn, k in (("steer_stream.py", "steer"), ("ladder_stream.py", "ladder")):
+                src = open(fn, encoding="utf8").read(); ns = {"__name__": "jport_" + fn[:-3], "__file__": os.path.join(TD, fn)}
+                with _in(dirs[k]): exec(src[:src.index('if __name__ == "__main__":')], ns)
+                ns["tidx"] = lambda d: 0; ns["get"] = lambda v, key, shape: _XNS["CUR"]["U" if v == "u_component_of_wind" else "V"]; _XNS[k] = ns
+            _XNS["steer"]["IS"] = {500: 0, 700: 1, 850: 2}; _XNS["ladder"]["IL"] = {850: 2}
+        init = valid - pd.Timedelta(hours=lead)
+        M = g["messages"](f"{g['GB']}/gefs.{init:%Y%m%d}/00/atmos/pgrb2ap5/{mem}.t00z.pgrb2a.0p50.f{lead:03d}", [(v, f"{p} mb") for v in ("UGRD", "VGRD") for p in (500, 700, 850)])
+        _XNS["CUR"] = dict(U=np.stack([g["up"](M[("UGRD", f"{p} mb")]) for p in (500, 700, 850)]), V=np.stack([g["up"](M[("VGRD", f"{p} mb")]) for p in (500, 700, 850)]))
+        for k in ("steer", "ladder"): _XNS[k]["OUT"] = dirs[k]; _XNS[k]["one"](valid)
+    return paths
+
+def extra_z(D, xpaths, valid):
+    """zA (advection) and zR (breach) per row, with the frozen ERA5 constants (advect_frozen.json, rg_frozen.json)."""
+    idx = np.searchsorted(PLAT, D.lat.values) * NLON + np.round(D.lon.values / 2.5).astype(int) % NLON
+    zs, zl = np.load(xpaths["steer"]), np.load(xpaths["ladder"])
+    A = np.maximum.reduce([zs[k][idx].astype(float) for k in ("ZA24", "ZA48", "ZA72")]); zA = np.clip((A - FX["advect_mu"]) / FX["advect_sd"], -5, 5)
+    lr = np.log2(np.array(FX["radii"], float)); lr = lr - lr.mean()
+    coh = np.c_[tuple(zl[f"M{r}"][idx].astype(float) / np.maximum(zl[f"A{r}"][idx].astype(float), 1e-6) for r in FX["radii"])]
+    cs = (coh * lr).sum(1) / (lr ** 2).sum()
+    k = np.where(D.lat.values > 0, "N", "S").astype(object) + "|" + np.ceil(np.round(np.abs(D.lat.values), 2) / 5.0).astype(int).astype(str) + "|" + str(pd.Timestamp(valid).month)
+    N = FX["cohslope_norms"]; mu = np.array([N[x][0] for x in k]); sd = np.array([N[x][1] for x in k])
+    return zA, np.clip((cs - mu) / np.maximum(sd, 1e-9), -5, 5)
+
+def probs_now(D, xpaths, valid):
+    """FULL + advection + breach (the tested JAR model): chance on the lead-0 map. Also returns plain FULL for the spin flag."""
+    X, S = design_X(D); k0 = FZ["main"]["k0"]; eta = X[:, :k0 + 7] @ np.asarray(FZ["main"]["coef_FULL"])
+    pF = 1 - np.exp(-np.exp(np.clip(eta, -30, 5))); s_ = (pF < 0.01).astype(float); zA, zR = extra_z(D, xpaths, valid)
+    adj = np.c_[np.ones(len(D)), s_, zA, zA * s_, zR, zR * s_] @ np.asarray(FX["coef_JAR"])
+    return dict(JAR=1 - np.exp(-np.exp(np.clip(eta + adj, -30, 5))), FULL=pF, F12=cl(X[:, :k0 + 2], FZ["main"]["coef_F12"]), zA=zA, zR=zR)
 
 
 # ---------------------------------------------------------------- formula (frozen)
@@ -133,17 +177,18 @@ def run(day, outdir, storms, log=print, keep_cache_days=2):
     for L, (mems, model) in LEADS.items():
         valid = day + pd.Timedelta(hours=L)
         try:
-            P, F12, Dref = [], [], None
+            P, PF, F12, Dref = [], [], [], None
             for m in mems:
-                D = rows(compute_terms(valid, L, m, cache), valid, storms); r = probs(D)
+                D = rows(compute_terms(valid, L, m, cache), valid, storms)
+                r = probs_now(D, compute_extra(valid, L, m, cache), valid) if L == 0 else probs(D)
                 key = D.lat.round(2).astype(str) + "|" + D.lon.round(2).astype(str)
                 if Dref is None: Dref, kref = D, key
-                s = pd.Series(r[model], index=key.values).reindex(kref.values); P.append(s.values); F12.append(pd.Series(r["F12"], index=key.values).reindex(kref.values).values)
+                s = pd.Series(r["JAR" if L == 0 else model], index=key.values).reindex(kref.values); P.append(s.values); PF.append(pd.Series(r[model], index=key.values).reindex(kref.values).values); F12.append(pd.Series(r["F12"], index=key.values).reindex(kref.values).values)
             p = np.nanmean(np.vstack(P), 0) if len(P) > 1 else P[0]; nmem = np.isfinite(np.vstack(P)).sum(0)
-            ok = np.isfinite(p) & (nmem == len(mems)); D = Dref[ok]; p = p[ok]; f12 = np.nanmean(np.vstack(F12), 0)[ok]
-            spin = (model == "FULL") & (p >= 0.01) & (p >= 2 * f12)          # small-scale spin at least doubled the chance (FULL vs F12, same members; descriptive)
+            ok = np.isfinite(p) & (nmem == len(mems)); D = Dref[ok]; p = p[ok]; f12 = np.nanmean(np.vstack(F12), 0)[ok]; pf = np.nanmean(np.vstack(PF), 0)[ok]
+            spin = (model == "FULL") & (pf >= 0.01) & (pf >= 2 * f12)          # small-scale spin at least doubled the chance (FULL vs F12, same members; descriptive)
             sel = np.where(p >= 0.001)[0]
-            out["leads"][str(L // 24)] = dict(valid=f"{valid:%Y-%m-%d}", model=(("full formula" if model == "FULL" else "steps-only formula") + (", GEFS control" if len(mems) == 1 else f", mean of {len(mems)} GEFS members")),
+            out["leads"][str(L // 24)] = dict(valid=f"{valid:%Y-%m-%d}", model=(("full formula + advection + breach" if L == 0 else "full formula" if model == "FULL" else "steps-only formula") + (", GEFS control" if len(mems) == 1 else f", mean of {len(mems)} GEFS members")),
                                               n_points=int(len(p)), lat=D.lat.values[sel].round(2).tolist(), lon=D.lon.values[sel].round(2).tolist(),
                                               p=np.round(p[sel], 4).tolist(), band=[band(x) for x in p[sel]], spin=spin[sel].astype(int).tolist())
             log(f"{day:%Y-%m-%d}: formula +{L // 24} d done ({len(sel)} points >= 0.1%)")
